@@ -1,0 +1,75 @@
+name: Tibo Reset Watch
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check (default) or test"
+        required: false
+        default: "check"
+        type: choice
+        options:
+          - check
+          - test
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tibo-reset-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TIBO_ENABLE_TOAST: "0"
+      TIBO_STATE_FILE: /tmp/tibo-state/state.json
+      TIBO_NTFY_URL: ${{ secrets.TIBO_NTFY_URL }}
+      TIBO_TG_BOT_TOKEN: ${{ secrets.TIBO_TG_BOT_TOKEN }}
+      TIBO_TG_CHAT_ID: ${{ secrets.TIBO_TG_CHAT_ID }}
+      TIBO_PUSHPLUS_TOKEN: ${{ secrets.TIBO_PUSHPLUS_TOKEN }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Restore state branch
+        run: |
+          mkdir -p /tmp/tibo-state
+          if git ls-remote --exit-code --heads origin monitor-state >/dev/null 2>&1; then
+            git fetch --depth 1 origin monitor-state
+            git show FETCH_HEAD:state.json > /tmp/tibo-state/state.json || true
+          fi
+          cp /tmp/tibo-state/state.json /tmp/tibo-state/state.prev.json 2>/dev/null || true
+
+      - name: Run watcher
+        run: |
+          if [ "${{ inputs.mode }}" = "test" ]; then
+            python3 watch.py --test
+          else
+            python3 watch.py
+          fi
+
+      - name: Save state branch (only if changed)
+        if: inputs.mode != 'test' && always()
+        run: |
+          if [ ! -f /tmp/tibo-state/state.json ]; then
+            exit 0
+          fi
+          if cmp -s /tmp/tibo-state/state.prev.json /tmp/tibo-state/state.json 2>/dev/null; then
+            echo "state unchanged"
+            exit 0
+          fi
+          WORK=$(mktemp -d)
+          cp /tmp/tibo-state/state.json "$WORK/state.json"
+          cd "$WORK"
+          git init -b monitor-state
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -m "chore: update tibo reset state"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" monitor-state
